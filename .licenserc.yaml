@@ -17,3 +17,4 @@ header:
     - "LICENSE"
     - "VERSION"
     - "packaging/suse/rpm/trento-checks.spec"
+    - ".claude/skills"
