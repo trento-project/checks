@@ -1,0 +1,149 @@
+# SPDX-FileCopyrightText: SUSE LLC
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+id: "7F6DE9"
+name: Only one site is running with role status 4:S
+group: Pacemaker
+description: |
+  Exactly one site is running with role status `4:S`, i.e. landscape status `4` (all services running) and system
+  replication role `S` (secondary). SAPHanaSR-angi: site attributes `hana_<sid>_site_lss_<site>` and
+  `hana_<sid>_site_srr_<site>`. Classic SAPHanaSR scale-up: node attribute `hana_<sid>_roles` (`4:S:...`)
+remediation: |
+  ## Abstract
+  The SAP HANA resource agents record the landscape status (`4` = all services running) and the system replication
+  role (`P` = primary, `S` = secondary) of the SAP HANA sites. SAPHanaSR-angi stores them per site in the attributes
+  `hana_<sid>_site_lss_<site>` and `hana_<sid>_site_srr_<site>` (also classic SAPHanaSR-ScaleOut), classic SAPHanaSR
+  scale-up per node in `hana_<sid>_roles` (e.g. `4:S:master1:master:worker:master`). In a healthy SAP HANA system
+  replication cluster (scale-up or scale-out) exactly one
+  site is a running secondary (`4:S`). None or more than one indicate a stopped secondary, a failed takeover or obsolete
+  attributes of sites that no longer exist.
+
+  ## Remediation
+  Check the state of the sites with `SAPHanaSR-showAttr` and `crm_mon -r`. Start the stopped site or resolve the
+  system replication state; remove attributes of obsolete sites, e.g. `crm_attribute -n hana_<sid>_site_lss_<site> -D`.
+
+  ## References
+  Azure:
+    - https://learn.microsoft.com/en-us/azure/sap/workloads/sap-hana-high-availability?tabs=lb-portal%2Csaphanasr#set-up-sap-hana-hadr-providers
+
+  AWS:
+    - https://docs.aws.amazon.com/sap/latest/sap-hana/sap-hana-on-aws-implementing-python-hook-saphanasr-in-sles.html
+    - https://docs.aws.amazon.com/sap/latest/sap-hana/sap-hana-pacemaker-sles-hana-control.html#hook_saphanasr
+
+  GCP:
+    - https://cloud.google.com/solutions/sap/docs/sap-hana-ha-config-sles#enable-hana-hadr-provider-hook
+
+  SUSE / KVM:
+    - https://documentation.suse.com/sbp/sap-15/html/SLES4SAP-hana-sr-guide-PerfOpt-15/index.html#id-implementing-saphanasr-hook-for-srconnectionchanged
+    - https://documentation.suse.com/sbp/sap-15/html/SLES4SAP-hana-angi-perfopt-15/index.html#id-implementing-sushanasr-hook-for-srconnectionchanged
+
+  Nutanix:
+    - https://documentation.suse.com/sbp/sap-15/html/SLES4SAP-hana-sr-guide-PerfOpt-15/index.html#id-implementing-saphanasr-hook-for-srconnectionchanged
+    - https://documentation.suse.com/sbp/sap-15/html/SLES4SAP-hana-angi-perfopt-15/index.html#id-implementing-sushanasr-hook-for-srconnectionchanged
+
+  VMware:
+    - https://documentation.suse.com/sbp/sap-15/html/SLES4SAP-hana-sr-guide-PerfOpt-15/index.html#id-implementing-saphanasr-hook-for-srconnectionchanged
+    - https://documentation.suse.com/sbp/sap-15/html/SLES4SAP-hana-angi-perfopt-15/index.html#id-implementing-sushanasr-hook-for-srconnectionchanged
+
+metadata:
+  target_type: cluster
+  cluster_type:
+    - hana_scale_up
+    - hana_scale_out
+  hana_scenario:
+    - performance_optimized
+    - cost_optimized
+  architecture_type:
+    - angi
+    - classic
+
+exclude: host.is_majority_maker == true
+
+facts:
+  - name: global_ini
+    gatherer: ini_files@v1
+    argument: global.ini
+  - name: crm_config
+    gatherer: cibadmin@v1
+    argument: cib.configuration.crm_config.cluster_property_set
+  - name: cib_nodes
+    gatherer: cibadmin@v1
+    argument: cib.configuration.nodes.node
+  - name: cib_node_states
+    gatherer: cibadmin@v1
+    argument: cib.status.node_state
+
+values:
+  # classic SAPHanaSR scale-up records the role status per node in hana_<sid>_roles; SAPHanaSR-angi and
+  # classic SAPHanaSR-ScaleOut per site (lss/srr)
+  - name: classic_roles
+    default: false
+    conditions:
+      - value: true
+        when: env.architecture_type == "classic" && env.cluster_type == "hana_scale_up"
+
+expectations:
+  - name: one_site_role_status_4_s
+    expect: |
+      let sets = facts.crm_config;
+      if type_of(sets) == "map" { sets = [sets]; }
+      let props = [];
+      for set in sets {
+        if !set.contains("nvpair") { continue; }
+        let nv = set.nvpair;
+        if type_of(nv) == "map" { props.push(nv); } else if type_of(nv) == "array" { props += nv; }
+      }
+
+      let node_attrs = #{};
+      let nodes = facts.cib_nodes;
+      if type_of(nodes) == "map" { nodes = [nodes]; }
+      if type_of(nodes) != "array" { nodes = []; }
+      let states = facts.cib_node_states;
+      if type_of(states) == "map" { states = [states]; }
+      if type_of(states) != "array" { states = []; }
+      for n in nodes + states {
+        if !n.contains("uname") { continue; }
+        let uname = n.uname;
+        if !node_attrs.contains(uname) { node_attrs[uname] = #{}; }
+        let ias = ();
+        if n.contains("instance_attributes") { ias = n.instance_attributes; }
+        if n.contains("transient_attributes") && type_of(n.transient_attributes) == "map"
+           && n.transient_attributes.contains("instance_attributes") {
+          ias = n.transient_attributes.instance_attributes;
+        }
+        if type_of(ias) == "map" { ias = [ias]; }
+        if type_of(ias) != "array" { continue; }
+        for ia in ias {
+          if !ia.contains("nvpair") { continue; }
+          let nv = ia.nvpair;
+          if type_of(nv) == "map" { nv = [nv]; }
+          if type_of(nv) != "array" { continue; }
+          for p in nv { node_attrs[uname][p.name] = p.value; }
+        }
+      }
+      if facts.global_ini.len() == 0 { return false; }
+      // classic SAPHanaSR: node attribute hana_<sid>_roles "<lss>:<srr>:..."; SAPHanaSR-angi: site attributes lss/srr
+      let classic = values.classic_roles;
+      for entry in facts.global_ini {
+        let sid = entry.sid.to_lower();
+        let matching = 0;
+        if classic {
+          let roles_attr = `hana_${sid}_roles`;
+          for uname in node_attrs.keys() {
+            let attrs = node_attrs[uname];
+            if attrs.contains(roles_attr) && attrs[roles_attr].to_string().starts_with("4:S:") { matching += 1; }
+          }
+        } else {
+          let lss_prefix = `hana_${sid}_site_lss_`;
+          for p in props.filter(|p| p.name.starts_with(lss_prefix)) {
+            let site = p.name.sub_string(lss_prefix.len());
+            let srr = props.find(|q| q.name == `hana_${sid}_site_srr_${site}`);
+            if p.contains("value") && p.value.to_string() == "4" && srr != () && srr.contains("value") && srr.value == "S" {
+              matching += 1;
+            }
+          }
+        }
+        if matching != 1 { return false; }
+      }
+      return true;
+    failure_message: The number of sites with role status 4:S (angi - lss 4 and srr S, classic - hana_<sid>_roles 4:S) is not exactly one

@@ -1,0 +1,145 @@
+# SPDX-FileCopyrightText: SUSE LLC
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+id: "DA683B"
+name: Site specific SR attribute is set to SOK for the secondary
+group: Pacemaker
+description: |
+  The site specific system replication attribute `hana_<sid>_site_srHook_<site>` of the secondary site is `SOK`
+remediation: |
+  ## Abstract
+  The SAP HANA HA/DR provider hook (susHanaSR) records the system replication state of each site in the cluster attribute
+  `hana_<sid>_site_srHook_<site>`. For the secondary site it must be `SOK`. A different or missing value means that
+  the system replication is not in the expected state, or that the hook is not working, and the cluster may not take over
+  or may take over to a site that is not in sync.
+
+  ## Remediation
+  Check the system replication state with `SAPHanaSR-showAttr` and, as `<sid>adm`, with
+  `HDBSettings.sh systemReplicationStatus.py`. Check that the susHanaSR hook is configured in `global.ini` on both sites
+  and that its trace (`nameserver_*.trc`) shows the updates of the attribute.
+
+  ## References
+  Azure:
+    - https://learn.microsoft.com/en-us/azure/sap/workloads/sap-hana-high-availability?tabs=lb-portal%2Csaphanasr#set-up-sap-hana-hadr-providers
+
+  AWS:
+    - https://docs.aws.amazon.com/sap/latest/sap-hana/sap-hana-on-aws-implementing-python-hook-saphanasr-in-sles.html
+    - https://docs.aws.amazon.com/sap/latest/sap-hana/sap-hana-pacemaker-sles-hana-control.html#hook_saphanasr
+
+  GCP:
+    - https://cloud.google.com/solutions/sap/docs/sap-hana-ha-config-sles#enable-hana-hadr-provider-hook
+
+  SUSE / KVM:
+    - https://documentation.suse.com/sbp/sap-15/html/SLES4SAP-hana-sr-guide-PerfOpt-15/index.html#id-implementing-saphanasr-hook-for-srconnectionchanged
+    - https://documentation.suse.com/sbp/sap-15/html/SLES4SAP-hana-angi-perfopt-15/index.html#id-implementing-sushanasr-hook-for-srconnectionchanged
+
+  Nutanix:
+    - https://documentation.suse.com/sbp/sap-15/html/SLES4SAP-hana-sr-guide-PerfOpt-15/index.html#id-implementing-saphanasr-hook-for-srconnectionchanged
+    - https://documentation.suse.com/sbp/sap-15/html/SLES4SAP-hana-angi-perfopt-15/index.html#id-implementing-sushanasr-hook-for-srconnectionchanged
+
+  VMware:
+    - https://documentation.suse.com/sbp/sap-15/html/SLES4SAP-hana-sr-guide-PerfOpt-15/index.html#id-implementing-saphanasr-hook-for-srconnectionchanged
+    - https://documentation.suse.com/sbp/sap-15/html/SLES4SAP-hana-angi-perfopt-15/index.html#id-implementing-sushanasr-hook-for-srconnectionchanged
+
+metadata:
+  target_type: cluster
+  cluster_type:
+    - hana_scale_up
+    - hana_scale_out
+  hana_scenario:
+    - performance_optimized
+    - cost_optimized
+  architecture_type:
+    - angi
+    - classic
+
+exclude: host.is_majority_maker == true
+
+facts:
+  - name: global_ini
+    gatherer: ini_files@v1
+    argument: global.ini
+  - name: crm_config
+    gatherer: cibadmin@v1
+    argument: cib.configuration.crm_config.cluster_property_set
+  - name: cib_nodes
+    gatherer: cibadmin@v1
+    argument: cib.configuration.nodes.node
+  - name: cib_node_states
+    gatherer: cibadmin@v1
+    argument: cib.status.node_state
+
+expectations:
+  - name: secondary_site_srhook_sok
+    expect: |
+      let sets = facts.crm_config;
+      if type_of(sets) == "map" { sets = [sets]; }
+      let props = [];
+      for set in sets {
+        if !set.contains("nvpair") { continue; }
+        let nv = set.nvpair;
+        if type_of(nv) == "map" { props.push(nv); } else if type_of(nv) == "array" { props += nv; }
+      }
+
+      let node_attrs = #{};
+      let nodes = facts.cib_nodes;
+      if type_of(nodes) == "map" { nodes = [nodes]; }
+      if type_of(nodes) != "array" { nodes = []; }
+      let states = facts.cib_node_states;
+      if type_of(states) == "map" { states = [states]; }
+      if type_of(states) != "array" { states = []; }
+      for n in nodes + states {
+        if !n.contains("uname") { continue; }
+        let uname = n.uname;
+        if !node_attrs.contains(uname) { node_attrs[uname] = #{}; }
+        let ias = ();
+        if n.contains("instance_attributes") { ias = n.instance_attributes; }
+        if n.contains("transient_attributes") && type_of(n.transient_attributes) == "map"
+           && n.transient_attributes.contains("instance_attributes") {
+          ias = n.transient_attributes.instance_attributes;
+        }
+        if type_of(ias) == "map" { ias = [ias]; }
+        if type_of(ias) != "array" { continue; }
+        for ia in ias {
+          if !ia.contains("nvpair") { continue; }
+          let nv = ia.nvpair;
+          if type_of(nv) == "map" { nv = [nv]; }
+          if type_of(nv) != "array" { continue; }
+          for p in nv { node_attrs[uname][p.name] = p.value; }
+        }
+      }
+      if facts.global_ini.len() == 0 { return false; }
+      for entry in facts.global_ini {
+        let sid = entry.sid.to_lower();
+        let checked = 0;
+        // classic SAPHanaSR-ScaleOut without multi-target support: the secondary state is in hana_<sid>_glob_srHook
+        let site_hooks = props.filter(|p| p.name.starts_with(`hana_${sid}_site_srHook_`));
+        let glob = props.find(|p| p.name == `hana_${sid}_glob_srHook`);
+        if site_hooks.len() == 0 && glob != () {
+          if !glob.contains("value") || glob.value != "SOK" { return false; }
+          continue;
+        }
+        // sites of the promoted (primary) nodes; in scale-out the other nodes of the primary site are DEMOTED too
+        let prim_sites = [];
+        for uname in node_attrs.keys() {
+          let a = node_attrs[uname];
+          if a.contains(`hana_${sid}_clone_state`) && a[`hana_${sid}_clone_state`] == "PROMOTED" && a.contains(`hana_${sid}_site`) {
+            prim_sites.push(a[`hana_${sid}_site`].to_string());
+          }
+        }
+        for uname in node_attrs.keys() {
+          let attrs = node_attrs[uname];
+          let state_attr = `hana_${sid}_clone_state`;
+          if !attrs.contains(state_attr) || attrs[state_attr] != "DEMOTED" { continue; }
+          let site_attr = `hana_${sid}_site`;
+          if !attrs.contains(site_attr) { return false; }
+          let site = attrs[site_attr];
+          if prim_sites.contains(site.to_string()) { continue; }
+          let hook = props.find(|p| p.name == `hana_${sid}_site_srHook_${site}`);
+          if hook == () || !hook.contains("value") || hook.value != "SOK" { return false; }
+          checked += 1;
+        }
+        if checked == 0 { return false; }
+      }
+      return true;
+    failure_message: The srHook attribute of the secondary site is missing or not 'SOK', or no secondary node was found

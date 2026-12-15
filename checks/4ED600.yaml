@@ -1,0 +1,80 @@
+# SPDX-FileCopyrightText: SUSE LLC
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+id: "4ED600"
+name: Only one srHook attribute shows PRIM
+group: Pacemaker
+description: |
+  Exactly one site specific system replication attribute `hana_<sid>_site_srHook_<site>` shows `PRIM` in the cluster
+  configuration
+remediation: |
+  ## Abstract
+  The SAP HANA HA/DR provider hook (susHanaSR) records the system replication state of each site in the cluster attribute
+  `hana_<sid>_site_srHook_<site>`. Only the primary site may show `PRIM`. More than one site with `PRIM` is typically
+  left over after the secondary was registered several times with different site names, and misleads the cluster.
+
+  ## Remediation
+  Identify the current primary site (`SAPHanaSR-showAttr`) and remove the attributes of sites that no longer exist, e.g.:
+  ```
+  crm_attribute -n hana_<sid>_site_srHook_<obsolete site> -D
+  ```
+
+  ## References
+  Azure:
+    - https://learn.microsoft.com/en-us/azure/sap/workloads/sap-hana-high-availability?tabs=lb-portal%2Csaphanasr#set-up-sap-hana-hadr-providers
+
+  AWS:
+    - https://docs.aws.amazon.com/sap/latest/sap-hana/sap-hana-on-aws-implementing-python-hook-saphanasr-in-sles.html
+    - https://docs.aws.amazon.com/sap/latest/sap-hana/sap-hana-pacemaker-sles-hana-control.html#hook_saphanasr
+
+  GCP:
+    - https://cloud.google.com/solutions/sap/docs/sap-hana-ha-config-sles#enable-hana-hadr-provider-hook
+
+  SUSE / KVM:
+    - https://documentation.suse.com/sbp/sap-15/html/SLES4SAP-hana-sr-guide-PerfOpt-15/index.html#id-implementing-saphanasr-hook-for-srconnectionchanged
+    - https://documentation.suse.com/sbp/sap-15/html/SLES4SAP-hana-angi-perfopt-15/index.html#id-implementing-sushanasr-hook-for-srconnectionchanged
+
+  Nutanix:
+    - https://documentation.suse.com/sbp/sap-15/html/SLES4SAP-hana-sr-guide-PerfOpt-15/index.html#id-implementing-saphanasr-hook-for-srconnectionchanged
+    - https://documentation.suse.com/sbp/sap-15/html/SLES4SAP-hana-angi-perfopt-15/index.html#id-implementing-sushanasr-hook-for-srconnectionchanged
+
+  VMware:
+    - https://documentation.suse.com/sbp/sap-15/html/SLES4SAP-hana-sr-guide-PerfOpt-15/index.html#id-implementing-saphanasr-hook-for-srconnectionchanged
+    - https://documentation.suse.com/sbp/sap-15/html/SLES4SAP-hana-angi-perfopt-15/index.html#id-implementing-sushanasr-hook-for-srconnectionchanged
+
+metadata:
+  target_type: cluster
+  cluster_type:
+    - hana_scale_up
+    - hana_scale_out
+  hana_scenario:
+    - performance_optimized
+    - cost_optimized
+  architecture_type:
+    - angi
+    - classic
+
+facts:
+  - name: crm_config
+    gatherer: cibadmin@v1
+    argument: cib.configuration.crm_config.cluster_property_set
+
+expectations:
+  - name: one_srhook_prim
+    expect: |
+      let sets = facts.crm_config;
+      if type_of(sets) == "map" { sets = [sets]; }
+      let props = [];
+      for set in sets {
+        if !set.contains("nvpair") { continue; }
+        let nv = set.nvpair;
+        if type_of(nv) == "map" { props.push(nv); } else if type_of(nv) == "array" { props += nv; }
+      }
+      let prim = props.filter(|p| p.name.starts_with("hana_") && p.name.contains("_site_srHook_")
+                                  && p.contains("value") && p.value == "PRIM");
+      // classic SAPHanaSR-ScaleOut without multi-target support: only the global hana_<sid>_glob_srHook exists,
+      // which never holds PRIM, so the number of PRIM sites can't be evaluated
+      let site_hooks = props.filter(|p| p.name.starts_with("hana_") && p.name.contains("_site_srHook_"));
+      if site_hooks.len() == 0 && props.some(|p| p.name.starts_with("hana_") && p.name.ends_with("_glob_srHook")) { return true; }
+      prim.len() == 1
+    failure_message: The number of site specific srHook attributes with value PRIM is not exactly one
